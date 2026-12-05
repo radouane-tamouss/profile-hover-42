@@ -57,7 +57,7 @@ const discord = ['https://discord.com/*', 'https://*.discord.com/*'];
 const manifest = {
   manifest_version: 3,
   name: '1337 Discord Profile Hover',
-  version: '1.1.0',
+  version: '1.2.0',
   description: 'Unofficial. Hover a 42 login on Discord to see that student’s profile.',
   permissions: ['identity', 'storage'],
   host_permissions: [`${api}/*`, 'https://cdn.intra.42.fr/*'],

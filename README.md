@@ -13,10 +13,10 @@ Unofficial. Not made or endorsed by 1337, 42 or Discord.
 | Firefox 140 or newer | [**Download for Firefox**](https://github.com/radouane-tamouss/profile-hover-42/releases/latest/download/profile-hover-42-firefox.zip) |
 
 <p align="center">
-  <img src="demo/screenshot.png" width="700" alt="The profile card in its first view and expanded, with the face, name and login blurred">
+  <img src="demo/screenshot.png" width="700" alt="The profile card in its first view and expanded, with the photo and all student details blurred">
 </p>
 
-<p align="center"><sub>First view, and after clicking More. The face, name and login are blurred.</sub></p>
+<p align="center"><sub>First view, and after clicking More. The photo and all student details are blurred.</sub></p>
 
 ## Install in Chrome, Edge or Brave
 
@@ -43,11 +43,12 @@ The add-on is not signed by Mozilla yet, so Firefox removes it when it restarts.
 - **More** shows evaluation points, wallet, recent projects, skills and email.
 - Copy the login, refresh the card or open the profile on intra.
 - Search any login from the popup, without finding that person on Discord.
+- The popup shows how many lookups and refreshes you have used this minute.
 
 ## Good to know
 
-- On Discord the card appears only in the 1337 server. The popup search works for
-  any login.
+- Cards appear on any Discord server. To limit them to the 1337 server, tick
+  **Only show cards on the 1337 Discord server** in the popup.
 - It works in Discord in the browser, not in the desktop app.
 - Photos may need you to be signed in to intra in the same browser.
 - You log in on 42's own page, so the extension never sees your password. See the
