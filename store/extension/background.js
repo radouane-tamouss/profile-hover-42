@@ -7,6 +7,8 @@ const { API_BASE, CLIENT_ID } = self.CONFIG;
 const CACHE_TTL_MS = 5 * 60 * 1000;
 const PROFILE_CACHE_MAX = 200;
 const AVATAR_CACHE_MAX = 100;
+const DEFAULT_LOOKUPS_LIMIT = 60;
+const DEFAULT_REFRESHES_LIMIT = 10;
 
 const profiles = new Map();
 const coalitions = new Map();
@@ -27,7 +29,57 @@ async function logOut() {
   coalitions.clear();
   avatars.clear();
   pending.clear();
-  await chrome.storage.local.remove(['session', 'login']);
+  await chrome.storage.local.remove(['session', 'login', 'rateLimit']);
+}
+
+function normalizeRateLimit(saved) {
+  const now = Date.now();
+  const nextMinute = (Math.floor(now / 60000) + 1) * 60000;
+  if (!saved || !(saved.resetAt > now)) {
+    return {
+      lookupsUsed: 0,
+      lookupsLimit: saved?.lookupsLimit || DEFAULT_LOOKUPS_LIMIT,
+      refreshesUsed: 0,
+      refreshesLimit: saved?.refreshesLimit || DEFAULT_REFRESHES_LIMIT,
+      resetAt: nextMinute,
+    };
+  }
+  return {
+    lookupsUsed: Math.max(0, Number(saved.lookupsUsed) || 0),
+    lookupsLimit: Number(saved.lookupsLimit) || DEFAULT_LOOKUPS_LIMIT,
+    refreshesUsed: Math.max(0, Number(saved.refreshesUsed) || 0),
+    refreshesLimit: Number(saved.refreshesLimit) || DEFAULT_REFRESHES_LIMIT,
+    resetAt: saved.resetAt,
+  };
+}
+
+async function recordRateLimit(response, { isRefresh = false } = {}) {
+  const current = normalizeRateLimit((await chrome.storage.local.get('rateLimit')).rateLimit);
+  const limit = Number(response.headers?.get?.('X-RateLimit-Limit'));
+  const remaining = Number(response.headers?.get?.('X-RateLimit-Remaining'));
+  const resetSec = Number(response.headers?.get?.('X-RateLimit-Reset'));
+  const refLimit = Number(response.headers?.get?.('X-RefreshLimit-Limit'));
+  const refRemaining = Number(response.headers?.get?.('X-RefreshLimit-Remaining'));
+
+  const next =
+    Number.isFinite(limit) && limit > 0 && Number.isFinite(remaining)
+      ? {
+          lookupsUsed: Math.max(0, limit - remaining),
+          lookupsLimit: limit,
+          refreshesUsed:
+            Number.isFinite(refLimit) && refLimit > 0 && Number.isFinite(refRemaining)
+              ? Math.max(0, refLimit - refRemaining)
+              : current.refreshesUsed + (isRefresh ? 1 : 0),
+          refreshesLimit: Number.isFinite(refLimit) && refLimit > 0 ? refLimit : current.refreshesLimit,
+          resetAt: Number.isFinite(resetSec) && resetSec > 0 ? resetSec * 1000 : current.resetAt,
+        }
+      : {
+          ...current,
+          lookupsUsed: current.lookupsUsed + 1,
+          refreshesUsed: current.refreshesUsed + (isRefresh ? 1 : 0),
+        };
+
+  await chrome.storage.local.set({ rateLimit: next });
 }
 
 async function readJson(response) {
@@ -76,6 +128,7 @@ async function serverGet(path) {
     await logOut();
     throw new LoginRequired();
   }
+  await recordRateLimit(response, { isRefresh: path.includes('refresh=1') });
   return readJson(response);
 }
 
@@ -148,8 +201,12 @@ async function fetchAvatar(urls) {
 
 const handlers = {
   async status() {
-    const { session, login } = await chrome.storage.local.get(['session', 'login']);
-    return { success: true, login: session ? login : null };
+    const { session, login, rateLimit } = await chrome.storage.local.get(['session', 'login', 'rateLimit']);
+    return {
+      success: true,
+      login: session ? login : null,
+      rateLimit: session ? normalizeRateLimit(rateLimit) : null,
+    };
   },
   async login() {
     return { success: true, login: await logIn() };
@@ -164,7 +221,10 @@ const handlers = {
     const login = String(username || '').trim().toLowerCase();
     if (!login) throw new Error('Invalid login');
     if (forceRefresh) profiles.delete(login);
-    const data = await once(profiles, login, () => serverGet(`/profiles/${encodeURIComponent(login)}`));
+    const query = forceRefresh ? '?refresh=1' : '';
+    const data = await once(profiles, login, () =>
+      serverGet(`/profiles/${encodeURIComponent(login)}${query}`)
+    );
     return { success: true, data };
   },
   async fetchCoalition({ userId, forceRefresh = false }) {
@@ -172,7 +232,8 @@ const handlers = {
     const id = Number(userId);
     if (!Number.isInteger(id) || id <= 0) return { success: false, coalition: null };
     if (forceRefresh) coalitions.delete(id);
-    const { coalition } = await once(coalitions, id, () => serverGet(`/coalitions/${id}`));
+    const query = forceRefresh ? '?refresh=1' : '';
+    const { coalition } = await once(coalitions, id, () => serverGet(`/coalitions/${id}${query}`));
     return { success: Boolean(coalition), coalition };
   },
   async fetchAvatar({ urls }) {

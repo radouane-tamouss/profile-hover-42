@@ -181,6 +181,31 @@ test('server limits how fast one student can look people up', async () => {
   assert.equal(status, 429);
 });
 
+test('server allows campus Wi-Fi login bursts while limiting failed attempts per IP', async () => {
+  const sharedHeaders = { 'CF-Connecting-IP': '198.51.100.10' };
+  for (let i = 0; i < 25; i++) {
+    const res = await call(
+      '/auth/login',
+      { method: 'POST', headers: sharedHeaders, body: JSON.stringify({ code: 'good', redirectUri: REDIRECT }) }
+    );
+    assert.equal(res.status, 200);
+  }
+
+  const attackerHeaders = { 'CF-Connecting-IP': '198.51.100.99' };
+  for (let i = 0; i < 20; i++) {
+    const res = await call(
+      '/auth/login',
+      { method: 'POST', headers: attackerHeaders, body: JSON.stringify({ code: 'bad', redirectUri: REDIRECT }) }
+    );
+    assert.equal(res.status, 401);
+  }
+  const blocked = await call(
+    '/auth/login',
+    { method: 'POST', headers: attackerHeaders, body: JSON.stringify({ code: 'good', redirectUri: REDIRECT }) }
+  );
+  assert.equal(blocked.status, 429);
+});
+
 test('the package holds no secret and no debug logging', () => {
   for (const dir of [dist, `${dist}-share`, `${dist}-firefox`]) {
     const files = readdirSync(dir, { recursive: true }).filter((f) => /\.(js|json|html)$/.test(f));
@@ -222,7 +247,7 @@ test('buildProfile prefers 42cursus over piscine and selects primary campus', ()
   assert.equal(profile.campus, 'Khouribga');
 });
 
-test('background worker handles invalid coalition IDs and supports forceRefresh', async () => {
+test('background worker handles invalid coalition IDs and forceRefresh bypasses worker cache', async () => {
   const { send } = startExtension();
   await send({ action: 'login' });
   const bad = await send({ action: 'fetchCoalition', userId: 'not-a-number' });
@@ -230,9 +255,26 @@ test('background worker handles invalid coalition IDs and supports forceRefresh'
   assert.equal(calls.filter((p) => p.includes('/coalitions')).length, 0);
 
   await send({ action: 'fetchUserProfile', username: 'jdoe' });
-  resetState();
   await send({ action: 'fetchUserProfile', username: 'jdoe', forceRefresh: true });
   assert.equal(calls.filter((p) => p === '/v2/users/jdoe').length, 2);
+
+  const statusAfter = await send({ action: 'status' });
+  assert.equal(statusAfter.rateLimit.lookupsUsed, 2);
+  assert.equal(statusAfter.rateLimit.lookupsLimit, 60);
+  assert.equal(statusAfter.rateLimit.refreshesUsed, 1);
+  assert.equal(statusAfter.rateLimit.refreshesLimit, 10);
+
+  await send({ action: 'fetchCoalition', userId: 7 });
+  await send({ action: 'fetchCoalition', userId: 7, forceRefresh: true });
+  assert.equal(calls.filter((p) => p === '/v2/users/7/coalitions').length, 2);
+
+  // Refresh rate limit (10/min per user; 2 already used above)
+  let throttled;
+  for (let i = 0; i < 9; i++) {
+    throttled = await send({ action: 'fetchUserProfile', username: 'jdoe', forceRefresh: true });
+  }
+  assert.equal(throttled.success, false);
+  assert.match(throttled.error, /Too many refreshes/);
 });
 
 test('content.js login extraction ignores uppercase tags and UI headings, and blocks unsafe URLs', () => {
@@ -280,6 +322,12 @@ test('content.js login extraction ignores uppercase tags and UI headings, and bl
   assert.match(html, /class="copy-login-button"/);
   assert.match(html, /class="refresh-button"/);
 
+  // Default: allowed on any Discord server
+  ctx.window.location = { hostname: 'discord.com', pathname: '/channels/111111111111111111/222222222222222222' };
+  assert.equal(ctx.isAllowedServer(), true);
+
+  // When restricted via setting: only allowed on the 1337 server (and non-Discord pages)
+  ctx.setOnly1337Server(true);
   ctx.window.location = { hostname: 'discord.com', pathname: '/channels/788078738905628682/1070659312705343548' };
   assert.equal(ctx.isAllowedServer(), true);
   ctx.window.location = { hostname: 'discord.com', pathname: '/channels/111111111111111111/222222222222222222' };
@@ -288,16 +336,26 @@ test('content.js login extraction ignores uppercase tags and UI headings, and bl
   assert.equal(ctx.isAllowedServer(), false);
   ctx.window.location = { hostname: '', pathname: '/demo/index.html' };
   assert.equal(ctx.isAllowedServer(), true);
+
+  ctx.setOnly1337Server(false);
+  ctx.window.location = { hostname: 'discord.com', pathname: '/channels/@me/123456' };
+  assert.equal(ctx.isAllowedServer(), true);
 });
 
 test('popup search reads a login and draws the card inside the popup', async () => {
   const element = () => ({
-    dataset: {}, value: '', textContent: '', hidden: false,
+    dataset: {}, value: '', textContent: '', hidden: false, checked: false,
     listeners: {},
     addEventListener(type, fn) { this.listeners[type] = fn; },
     replaceChildren() {}, focus() {},
   });
-  const elements = { status: element(), action: element(), search: element(), query: element(), 'search-status': element(), result: element() };
+  const elements = {
+    status: element(), action: element(), search: element(), query: element(),
+    'search-status': element(), result: element(), 'rate-limit': element(),
+    'server-setting': element(), 'only-1337': element(),
+  };
+  const saved = { only1337Server: true };
+  let storageListener;
   const sent = [];
   const shown = [];
   const ctx = vm.createContext({
@@ -307,11 +365,26 @@ test('popup search reads a login and draws the card inside the popup', async () 
     window: { location: { protocol: 'chrome-extension:', hostname: 'abc' } },
     chrome: {
       permissions: { contains: async () => true },
+      storage: {
+        local: {
+          get: async (keys) => Object.fromEntries([keys].flat().map((k) => [k, saved[k]])),
+          set: async (values) => Object.assign(saved, values),
+        },
+        onChanged: {
+          addListener: (fn) => (storageListener = fn),
+        },
+      },
       runtime: {
         getManifest: () => ({ host_permissions: [], content_scripts: [{ matches: [] }] }),
         sendMessage: async (message) => {
           sent.push(message);
-          return message.action === 'status' ? { success: true, login: 'tester' } : { success: true, data: { login: message.username } };
+          return message.action === 'status'
+            ? {
+                success: true,
+                login: 'tester',
+                rateLimit: { lookupsUsed: 3, lookupsLimit: 60, refreshesUsed: 1, refreshesLimit: 10, resetAt: Date.now() + 30000 },
+              }
+            : { success: true, data: { login: message.username } };
         },
       },
     },
@@ -324,6 +397,19 @@ test('popup search reads a login and draws the card inside the popup', async () 
   assert.equal(ctx.readLogin('../auth'), null);
   await new Promise((resolve) => setTimeout(resolve, 0)); // let the popup finish starting
   assert.equal(elements.search.hidden, false);
+  assert.equal(elements['rate-limit'].hidden, false);
+  assert.equal(elements['rate-limit'].textContent, 'Lookups: 3/60 · Refreshes: 1/10 (per min)');
+  storageListener(
+    { rateLimit: { newValue: { lookupsUsed: 50, lookupsLimit: 60, refreshesUsed: 2, refreshesLimit: 10, resetAt: Date.now() + 30000 } } },
+    'local'
+  );
+  assert.equal(elements['rate-limit'].textContent, 'Lookups: 50/60 · Refreshes: 2/10 (per min)');
+  assert.equal(elements['rate-limit'].className, 'rate-limit warn');
+  assert.equal(elements['server-setting'].hidden, false);
+  assert.equal(elements['only-1337'].checked, true);
+  elements['only-1337'].checked = false;
+  elements['only-1337'].listeners.change();
+  assert.equal(saved.only1337Server, false);
   await ctx.findProfile('jdoe');
   // Copied, because the message object comes from the popup's own context
   assert.deepEqual({ ...sent.at(-1) }, { action: 'fetchUserProfile', username: 'jdoe' });

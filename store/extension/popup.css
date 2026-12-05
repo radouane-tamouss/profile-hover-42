@@ -54,4 +54,32 @@ body > button.secondary { background: #232325; color: #ededed; font-weight: 400;
 body > button:disabled, #search > button:disabled { opacity: 0.6; cursor: default; }
 body > button:focus-visible, #search > button:focus-visible { outline: 2px solid #ededed; outline-offset: 2px; }
 
+.rate-limit {
+  margin: 0 0 12px;
+  padding: 6px 10px;
+  border: 1px solid #2c2c30;
+  border-radius: 8px;
+  background: #232325;
+  color: #a1a1a6;
+  font-size: 12px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+}
+.rate-limit[hidden] { display: none; }
+.rate-limit.warn { border-color: #7c4a15; color: #f5b971; }
+
+.setting {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 12px;
+  color: #a1a1a6;
+  font-size: 12px;
+  line-height: 16px;
+  cursor: pointer;
+  user-select: none;
+}
+.setting[hidden] { display: none; }
+.setting input { margin: 0; accent-color: #ededed; cursor: pointer; }
+
 .note { margin: 0; color: #85858b; font-size: 12px; line-height: 16px; }

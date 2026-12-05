@@ -1,11 +1,18 @@
 const DEBUG = true; // Disabled automatically in store builds
 const ALLOWED_GUILD_IDS = new Set(['788078738905628682']);
+let only1337Server = false;
 let cardVisible = false;
 let initialized = false;
 let activeRequestId = 0;
 let lastClickRequest = { login: null, at: 0 };
 
+function setOnly1337Server(enabled) {
+  only1337Server = Boolean(enabled);
+  if (!isAllowedServer() && cardVisible) removeCard();
+}
+
 function isAllowedServer() {
+  if (!only1337Server) return true;
   const host = window.location?.hostname || '';
   if (!host || !/(^|\.)discord\.com$/i.test(host)) return true;
   const match = (window.location.pathname || '').match(/^\/channels\/(\d+)(?:\/|$)/);
@@ -899,11 +906,22 @@ let hoverShowTimer = null;
 let hoverHideTimer = null;
 let hoverRequestId = 0;
 
+if (typeof chrome !== 'undefined' && chrome.storage?.local?.get) {
+  chrome.storage.local
+    .get('only1337Server')
+    .then((result) => setOnly1337Server(result?.only1337Server))
+    .catch(() => {});
+}
+
 if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
   chrome.storage.onChanged.addListener((changes, area) => {
-    if (area === 'local' && changes.session) {
+    if (area !== 'local') return;
+    if (changes.session) {
       hoverProfiles.clear();
       failedLookups.clear();
+    }
+    if (changes.only1337Server) {
+      setOnly1337Server(changes.only1337Server.newValue);
     }
   });
 }

@@ -10,7 +10,9 @@ const CACHE_TTL_MS = 5 * 60 * 1000;
 const CACHE_MAX_ENTRIES = 500;
 const USAGE_MAX_ENTRIES = 2000;
 const REQUESTS_PER_MINUTE = 60;
-const LOGIN_REQUESTS_PER_MINUTE = 20;
+const REFRESH_REQUESTS_PER_MINUTE = 10;
+const LOGIN_REQUESTS_PER_MINUTE = 120;
+const LOGIN_FAILURES_PER_MINUTE = 20;
 const LOGIN_PATTERN = /^[a-z][a-z0-9_-]{1,19}$/;
 
 // Per-instance memory. It is lost when the Worker restarts, which is fine.
@@ -21,16 +23,17 @@ let appToken = null;
 let appTokenPending = null;
 
 class HttpError extends Error {
-  constructor(status, message) {
+  constructor(status, message, headers = {}) {
     super(message);
     this.status = status;
+    this.headers = headers;
   }
 }
 
-const json = (body, status = 200) =>
+const json = (body, status = 200, extraHeaders = {}) =>
   new Response(JSON.stringify(body), {
     status,
-    headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+    headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...extraHeaders },
   });
 
 const list = (value) => (value || '').split(',').map((v) => v.trim()).filter(Boolean);
@@ -88,7 +91,7 @@ async function requireSession(request, env) {
 }
 
 // Best effort: counts per Worker instance, enough to stop a runaway client
-function rateLimit(key, limit = REQUESTS_PER_MINUTE) {
+function recordUsage(key) {
   const minute = Math.floor(Date.now() / 60000);
   if (usage.size >= USAGE_MAX_ENTRIES) {
     for (const [k, v] of usage) {
@@ -99,9 +102,42 @@ function rateLimit(key, limit = REQUESTS_PER_MINUTE) {
   const entry = usage.get(key);
   if (!entry || entry.minute !== minute) {
     usage.set(key, { minute, count: 1 });
-  } else if (++entry.count > limit) {
-    throw new HttpError(429, 'Too many lookups, wait a minute');
+    return 1;
   }
+  entry.count += 1;
+  return entry.count;
+}
+
+function rateLimit(key, limit = REQUESTS_PER_MINUTE, message = 'Too many lookups, wait a minute') {
+  if (recordUsage(key) > limit) {
+    throw new HttpError(429, message);
+  }
+}
+
+function checkRateLimit(key, limit, message) {
+  const minute = Math.floor(Date.now() / 60000);
+  const entry = usage.get(key);
+  if (entry && entry.minute === minute && entry.count >= limit) {
+    throw new HttpError(429, message);
+  }
+}
+
+function getUsageCount(key, minute) {
+  const entry = usage.get(key);
+  return entry && entry.minute === minute ? entry.count : 0;
+}
+
+function rateLimitHeaders(login) {
+  const minute = Math.floor(Date.now() / 60000);
+  const lookupsUsed = getUsageCount(`user:${login}`, minute);
+  const refreshesUsed = getUsageCount(`refresh:${login}`, minute);
+  return {
+    'X-RateLimit-Limit': String(REQUESTS_PER_MINUTE),
+    'X-RateLimit-Remaining': String(Math.max(0, REQUESTS_PER_MINUTE - lookupsUsed)),
+    'X-RateLimit-Reset': String((minute + 1) * 60),
+    'X-RefreshLimit-Limit': String(REFRESH_REQUESTS_PER_MINUTE),
+    'X-RefreshLimit-Remaining': String(Math.max(0, REFRESH_REQUESTS_PER_MINUTE - refreshesUsed)),
+  };
 }
 
 // ---- 42 API ----------------------------------------------------------------
@@ -164,27 +200,28 @@ async function apiGet(env, path, retries = 1) {
 }
 
 // Serves from memory, and merges identical requests that arrive together
-async function cached(key, load) {
-  const hit = cache.get(key);
-  if (hit && hit.expiresAt > Date.now()) {
-    cache.delete(key);
-    cache.set(key, hit);
-    return hit.value;
+async function cached(key, load, { bypassCache = false } = {}) {
+  if (!bypassCache) {
+    const hit = cache.get(key);
+    if (hit && hit.expiresAt > Date.now()) {
+      cache.delete(key);
+      cache.set(key, hit);
+      return hit.value;
+    }
+    if (pending.has(key)) return pending.get(key);
   }
-  if (!pending.has(key)) {
-    pending.set(
-      key,
-      load()
-        .then((value) => {
-          cache.delete(key);
-          if (cache.size >= CACHE_MAX_ENTRIES) cache.delete(cache.keys().next().value);
-          cache.set(key, { value, expiresAt: Date.now() + CACHE_TTL_MS });
-          return value;
-        })
-        .finally(() => pending.delete(key))
-    );
-  }
-  return pending.get(key);
+  const request = load()
+    .then((value) => {
+      cache.delete(key);
+      if (cache.size >= CACHE_MAX_ENTRIES) cache.delete(cache.keys().next().value);
+      cache.set(key, { value, expiresAt: Date.now() + CACHE_TTL_MS });
+      return value;
+    })
+    .finally(() => {
+      if (pending.get(key) === request) pending.delete(key);
+    });
+  pending.set(key, request);
+  return request;
 }
 
 function pickCursus(cursusUsers = []) {
@@ -292,12 +329,21 @@ async function logIn(request, env) {
 }
 
 async function route(request, env) {
-  const { pathname } = new URL(request.url);
+  const { pathname, searchParams } = new URL(request.url);
 
   if (pathname === '/auth/login') {
     if (request.method !== 'POST') throw new HttpError(405, 'Use POST');
-    rateLimit(`login:${request.headers.get('CF-Connecting-IP') || 'unknown'}`, LOGIN_REQUESTS_PER_MINUTE);
-    return logIn(request, env);
+    const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
+    checkRateLimit(`login-fail:${ip}`, LOGIN_FAILURES_PER_MINUTE, 'Too many failed login attempts, wait a minute');
+    rateLimit(`login:${ip}`, LOGIN_REQUESTS_PER_MINUTE, 'Too many login attempts, wait a minute');
+    try {
+      return await logIn(request, env);
+    } catch (error) {
+      if (error instanceof HttpError && error.status >= 400 && error.status < 500) {
+        recordUsage(`login-fail:${ip}`);
+      }
+      throw error;
+    }
   }
 
   const profile = pathname.match(/^\/profiles\/([^/]+)$/);
@@ -305,20 +351,42 @@ async function route(request, env) {
   if (request.method !== 'GET' || (!profile && !coalition)) throw new HttpError(404, 'Not found');
 
   const session = await requireSession(request, env);
-  rateLimit(`user:${session.login}`);
+  const refresh = searchParams.get('refresh') === '1';
+  try {
+    rateLimit(`user:${session.login}`);
+    if (refresh) {
+      rateLimit(`refresh:${session.login}`, REFRESH_REQUESTS_PER_MINUTE, 'Too many refreshes, wait a minute');
+    }
+  } catch (error) {
+    if (error instanceof HttpError) error.headers = rateLimitHeaders(session.login);
+    throw error;
+  }
+  const headers = rateLimitHeaders(session.login);
 
   if (profile) {
     const login = profile[1];
-    if (!LOGIN_PATTERN.test(login)) throw new HttpError(400, 'Invalid login');
-    return json(await cached(`user:${login}`, async () => buildProfile(await apiGet(env, `/users/${login}`))));
+    if (!LOGIN_PATTERN.test(login)) throw new HttpError(400, 'Invalid login', headers);
+    return json(
+      await cached(`user:${login}`, async () => buildProfile(await apiGet(env, `/users/${login}`)), {
+        bypassCache: refresh,
+      }),
+      200,
+      headers
+    );
   }
 
   return json(
-    await cached(`coalition:${coalition[1]}`, async () => {
-      const all = await apiGet(env, `/users/${coalition[1]}/coalitions`);
-      const last = Array.isArray(all) ? all[all.length - 1] : null;
-      return { coalition: last ? { name: last.name, color: last.color } : null };
-    })
+    await cached(
+      `coalition:${coalition[1]}`,
+      async () => {
+        const all = await apiGet(env, `/users/${coalition[1]}/coalitions`);
+        const last = Array.isArray(all) ? all[all.length - 1] : null;
+        return { coalition: last ? { name: last.name, color: last.color } : null };
+      },
+      { bypassCache: refresh }
+    ),
+    200,
+    headers
   );
 }
 
@@ -327,7 +395,7 @@ export default {
     try {
       return await route(request, env);
     } catch (error) {
-      if (error instanceof HttpError) return json({ error: error.message }, error.status);
+      if (error instanceof HttpError) return json({ error: error.message }, error.status, error.headers);
       console.error(error);
       return json({ error: 'Server error' }, 500);
     }
