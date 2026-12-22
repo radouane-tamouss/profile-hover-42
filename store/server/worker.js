@@ -267,7 +267,7 @@ export function buildProfile(user) {
     login: user.login,
     display_name: user.displayname || user.login,
     email: user.email,
-    possible_image_urls: [versions.large, versions.medium, user.image?.link, versions.small].filter(Boolean),
+    possible_image_urls: [versions.medium, versions.large, user.image?.link, versions.small].filter(Boolean),
     level: cursus.level || 0,
     cursus_name: cursus.cursus?.name || '42 Cursus',
     grade: cursus.grade || null,

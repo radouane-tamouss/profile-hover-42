@@ -1,0 +1,22 @@
+# Copy this file to `store/server/.dev.vars` (gitignored) and fill in your keys.
+# Create a 42 OAuth app at: https://profile.intra.42.fr/oauth/applications/new
+# Add your extension's redirect URI in the 42 app settings.
+
+# Your 42 OAuth application UID (starts with u-)
+CLIENT_ID=REPLACE_WITH_YOUR_42_CLIENT_ID
+
+# Your 42 OAuth application Secret (starts with s-)
+CLIENT_SECRET=REPLACE_WITH_YOUR_42_CLIENT_SECRET
+
+# Any random string of at least 32 characters (used to sign extension sessions)
+SESSION_KEY=REPLACE_WITH_RANDOM_32_PLUS_CHAR_SECRET_KEY
+
+# Comma-separated list of allowed extension redirect URIs.
+# Default below matches the shared Chrome build (store/dist-share).
+ALLOWED_REDIRECTS=https://odjjcjcdkclompgcnnidkmngnnlgplib.chromiumapp.org/
+
+# Optional: comma-separated 42 campus IDs (leave empty to allow all campuses)
+ALLOWED_CAMPUS_IDS=
+
+# Optional: local server port (default: 8787)
+PORT=8787

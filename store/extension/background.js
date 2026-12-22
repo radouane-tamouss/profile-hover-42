@@ -225,6 +225,9 @@ const handlers = {
     const data = await once(profiles, login, () =>
       serverGet(`/profiles/${encodeURIComponent(login)}${query}`)
     );
+    if (Array.isArray(data?.possible_image_urls) && data.possible_image_urls.length) {
+      fetchAvatar(data.possible_image_urls).catch(() => {});
+    }
     return { success: true, data };
   },
   async fetchCoalition({ userId, forceRefresh = false }) {

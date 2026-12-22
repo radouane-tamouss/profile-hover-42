@@ -891,7 +891,7 @@ function clearVisibilityChecker() {
 
 // ---- Hover -----------------------------------------------------------------
 
-const HOVER_SHOW_DELAY_MS = 200;
+const HOVER_SHOW_DELAY_MS = 120;
 const HOVER_HIDE_DELAY_MS = 300;
 const PROFILE_CACHE_TTL_MS = 5 * 60 * 1000;
 const PROFILE_CACHE_MAX = 200;
